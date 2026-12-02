@@ -13099,7 +13099,7 @@ protected:
         // Mark the level dirty so GD's save flow persists the changes.
         if (level) {
             editorai::provenance::mark(level);
-#ifdef GEODE_IS_IOS
+#if defined(GEODE_IS_IOS) || defined(GEODE_IS_MACOS)
             editorai::compat::levelAltered(level);
 #else
             level->levelWasAltered();
@@ -24138,7 +24138,7 @@ bool editoraiRecoverOriginal(const std::shared_ptr<GenSession>& session, std::st
     auto recovered=editorai::provenance::stampLocalIdentity(session->originalLevelString,identity);
     level->m_levelString = cocos2d::ZipUtils::compressString(recovered, false, -1, 0);
     editorai::provenance::mark(level);
-#ifdef GEODE_IS_IOS
+#if defined(GEODE_IS_IOS) || defined(GEODE_IS_MACOS)
     editorai::compat::levelAltered(level);
 #else
     level->levelWasAltered();

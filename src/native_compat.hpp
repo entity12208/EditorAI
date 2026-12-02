@@ -4,7 +4,7 @@
 #include <cmath>
 
 namespace editorai::compat {
-// Local equivalents for helpers that have no callable iOS binding. Keep these
+// Local equivalents for helpers missing callable bindings on Apple platforms. Keep these
 // independent of SDK objects so their state transitions can be host-tested.
 template<class Object> void refreshBounds(Object* object) {
     object->m_isObjectRectDirty = true;
