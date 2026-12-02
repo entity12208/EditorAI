@@ -4,6 +4,9 @@
 #include "replay_input.hpp"
 #include "reference_data.hpp"
 #include <Geode/modify/PlayLayer.hpp>
+#ifdef GEODE_IS_IOS
+#include <Geode/modify/GameStatsManager.hpp>
+#endif
 #include <Geode/modify/CCEGLView.hpp>
 #include <Geode/utils/base64.hpp>
 #include <chrono>
@@ -181,7 +184,9 @@ public:
     }
     void checkForEnd() {if(!m_fields->active)PlayLayer::checkForEnd();}
     void levelComplete() {if(!m_fields->active)PlayLayer::levelComplete();}
+#ifndef GEODE_IS_IOS
     void commitJumps() {if(!m_fields->active)PlayLayer::commitJumps();}
+#endif
     void updateAttemptTime(float time) {if(!m_fields->active)PlayLayer::updateAttemptTime(time);}
     void updateAttempts() {if(!constructingReference&&!m_fields->active)PlayLayer::updateAttempts();}
     void onQuit() {if(m_fields->active){finishReference("Reference view closed by user.");return;}PlayLayer::onQuit();}
@@ -307,6 +312,16 @@ void editoraiNativeReferenceCommands(GJBaseGameLayer* layer,float dt) {
         static_cast<EditorAINativeReference*>(referenceLayer.data())->referenceCommands(dt);
 }
 bool editoraiNativeReferenceActive() {return bool(referenceLayer);}
+#ifdef GEODE_IS_IOS
+// iOS inlines commitJumps, so intercept its actual statistic sink instead.
+// The parent scene is suspended while this private research layer is alive.
+class $modify(EditorAIReferenceJumpStats, GameStatsManager) {
+    void incrementStat(char const* key, int amount) {
+        if ((constructingReference || referenceLayer) && key && std::string_view(key) == "1") return;
+        GameStatsManager::incrementStat(key, amount);
+    }
+};
+#endif
 void editoraiNativeReferenceEvent(GJBaseGameLayer* layer,GJGameEvent event,int playerID) {
     if(referenceLayer&&static_cast<GJBaseGameLayer*>(referenceLayer.data())==layer)
         static_cast<EditorAINativeReference*>(referenceLayer.data())->referenceEvent(event,playerID);

@@ -3,7 +3,11 @@
 #include <Geode/utils/random.hpp>
 #include <Geode/modify/GJGameLevel.hpp>
 #include <Geode/modify/LevelInfoLayer.hpp>
+#ifdef GEODE_IS_IOS
+#include <Geode/modify/ShareLevelLayer.hpp>
+#else
 #include <Geode/modify/GameLevelManager.hpp>
+#endif
 #include <Geode/utils/web.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/ui/BasedButtonSprite.hpp>
@@ -96,6 +100,17 @@ std::string stampStored(std::string_view data) {
     return cocos2d::ZipUtils::compressString(stamped, false, -1, 0);
 }
 }
+#ifdef GEODE_IS_IOS
+// uploadLevel has no iOS address. Stamp before the native share callback
+// serializes the same level, without disabling upload provenance on mobile.
+class $modify(EditorAIProvenanceShare, ShareLevelLayer) {
+    void onShare(CCObject* sender) {
+        if (editorai::provenance::marked(m_level) && !m_level->m_levelString.empty())
+            m_level->m_levelString = editorai::provenance::stampStored(m_level->m_levelString);
+        ShareLevelLayer::onShare(sender);
+    }
+};
+#else
 class $modify(EditorAIProvenanceUpload, GameLevelManager) {
     void uploadLevel(GJGameLevel* level) {
         if (editorai::provenance::marked(level) && !level->m_levelString.empty())
@@ -103,6 +118,7 @@ class $modify(EditorAIProvenanceUpload, GameLevelManager) {
         GameLevelManager::uploadLevel(level);
     }
 };
+#endif
 class $modify(EditorAIOnlineBadge, LevelInfoLayer) {
     struct Fields {
         async::TaskHolder<web::WebResponse> request;
