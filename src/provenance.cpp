@@ -47,7 +47,15 @@ public:
         }
         GJGameLevel::encodeWithCoder(dict);
         if (dict && generated) dict->setBoolForKey("editorai-ever-generated", true);
-        if(dict && !m_fields->localIdentity.empty()) dict->setStringForKey("editorai-local-identity",m_fields->localIdentity);
+        if(dict && !m_fields->localIdentity.empty()) {
+#ifdef GEODE_IS_IOS
+            // setObjectForKey supports CCString and has an iOS binding;
+            // both setStringForKey overloads are unavailable on this platform.
+            dict->setObjectForKey("editorai-local-identity",CCString::create(m_fields->localIdentity));
+#else
+            dict->setStringForKey("editorai-local-identity",m_fields->localIdentity);
+#endif
+        }
     }
     void copyLevelInfo(GJGameLevel* source) {
         bool generated = editorai::provenance::marked(this) || editorai::provenance::marked(source);

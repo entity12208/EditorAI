@@ -14,6 +14,7 @@
 #include "gameplay_analysis.hpp"
 #include "gameplay_plan.hpp"
 #include "editor_readback.hpp"
+#include "native_compat.hpp"
 #include "native_path_review.hpp"
 #include "gameplay_review.hpp"
 #include "native_corridor.hpp"
@@ -11191,10 +11192,22 @@ protected:
                 if (!result) log::error("Original level recovery write failed: {}", result.unwrapErr());
             }).detach();
         }
-        // One batch call instead of per-object removeObject() — the per-object
-        // path does full editor bookkeeping each time and visibly hangs the
-        // frame on multi-thousand-object levels.
+        // Clear through native removal bookkeeping, including undo and groups.
+#ifdef GEODE_IS_IOS
+        // Match the upstream inline implementation using hookable native removal.
+        m_editorLayer->m_removingAll = true;
+        if (m_editorLayer->m_editorUI) m_editorLayer->m_editorUI->deselectAll();
+        auto* objectsCopy = CCArray::createWithCapacity(m_editorLayer->m_objects->count());
+        objectsCopy->addObjectsFromArray(m_editorLayer->m_objects);
+        for (auto* object : CCArrayExt<GameObject*>(objectsCopy)) m_editorLayer->removeObject(object, true);
+        m_editorLayer->m_redoObjects->removeAllObjects();
+        m_editorLayer->m_undoObjects->removeAllObjects();
+        m_editorLayer->m_objectCount = 0;
+        m_editorLayer->m_groupsChanged = true;
+        m_editorLayer->m_removingAll = false;
+#else
         m_editorLayer->removeAllObjects();
+#endif
 
         log::info("Cleared {} objects from editor", count);
         return true;
@@ -11679,9 +11692,13 @@ protected:
         Ref<CCNode> detachedDraft;
         editorai::reference::InitialPalette referencePalette(renderMetadata["default_colors"],
             [](std::array<unsigned char,3> rgb,editorai::reference::HSV hsv) {
+#ifdef GEODE_IS_IOS
+                return editorai::compat::transformColor(rgb,hsv.h,hsv.s,hsv.v,hsv.absoluteS,hsv.absoluteV);
+#else
                 auto color=GameToolbox::transformColor({rgb[0],rgb[1],rgb[2]},
                     {hsv.h,hsv.s,hsv.v,hsv.absoluteS,hsv.absoluteV});
                 return std::array<unsigned char,3>{color.r,color.g,color.b};
+#endif
             });
         size_t referenceUnresolved=0,referenceDrawn=0,referenceEffects=0;
         std::set<int> referenceMissingChannels;
@@ -12056,8 +12073,12 @@ protected:
             m_editorLayer->removeObjectFromSection(gameObj);
             gameObj->setType(gameObj->m_savedObjectType);
             gameObj->saveActiveColors();
+#ifdef GEODE_IS_IOS
+            editorai::compat::refreshBounds(gameObj);
+#else
             gameObj->dirtifyObjectRect();
             gameObj->updateIsOriented();
+#endif
             m_editorLayer->addToSection(gameObj);
             auto actual = gameObj->getPosition();
             if (std::abs(actual.x - deferred.position.x) > 0.01f ||
@@ -12255,10 +12276,11 @@ protected:
                     int d = std::abs(zl - v);
                     if (d < bestDist) { bestDist = d; best = v; }
                 }
-                // setCustomZLayer also re-parents the sprite to the right
-                // layer batch node — assigning m_zLayer alone leaves the
-                // ghost rendering in its original layer until reload.
+#ifdef GEODE_IS_IOS
+                editorai::compat::setZLayer(gameObj,best);
+#else
                 gameObj->setCustomZLayer(best);
+#endif
             }
             auto zOrderResult = objConst["z_order"].asInt();
             if (zOrderResult) {
@@ -13077,7 +13099,11 @@ protected:
         // Mark the level dirty so GD's save flow persists the changes.
         if (level) {
             editorai::provenance::mark(level);
+#ifdef GEODE_IS_IOS
+            editorai::compat::levelAltered(level);
+#else
             level->levelWasAltered();
+#endif
         }
 
         // Refresh the editor view so the user sees the new background/ground/colors.
@@ -17309,7 +17335,13 @@ protected:
                 if(object->m_baseColor)usedColors.insert(object->m_baseColor->getColorMode());
                 if(object->m_detailColor)usedColors.insert(object->m_detailColor->getColorMode());
                 if(object->m_groups) for(int i=0;i<std::clamp(int(object->m_groupCount),0,10);++i) used.insert((*object->m_groups)[i]);
-                if(auto* effect=typeinfo_cast<EffectGameObject*>(object)) {used.insert(effect->m_targetGroupID);used.insert(effect->m_centerGroupID);usedColors.insert(effect->getTargetColorIndex());usedColors.insert(effect->m_copyColorID);}
+                if(auto* effect=typeinfo_cast<EffectGameObject*>(object)) {used.insert(effect->m_targetGroupID);used.insert(effect->m_centerGroupID);
+#ifdef GEODE_IS_IOS
+                    usedColors.insert(editorai::compat::targetColor(effect));
+#else
+                    usedColors.insert(effect->getTargetColorIndex());
+#endif
+                    usedColors.insert(effect->m_copyColorID);}
             }
             auto compiled=editorai::scene::compile(source,std::move(used),m_session->draftMetadata,std::move(usedColors));
             if(!compiled.ok) {r.isError=true;r.content="Scene unchanged: "+compiled.error+" Proposal retained under '"+name+"'. Repair with patch_of and node_edits (zero-based), or set:{cues:[...]}; do not regenerate unrelated shapes.";onDone(std::move(r));return;}
@@ -24106,7 +24138,11 @@ bool editoraiRecoverOriginal(const std::shared_ptr<GenSession>& session, std::st
     auto recovered=editorai::provenance::stampLocalIdentity(session->originalLevelString,identity);
     level->m_levelString = cocos2d::ZipUtils::compressString(recovered, false, -1, 0);
     editorai::provenance::mark(level);
+#ifdef GEODE_IS_IOS
+    editorai::compat::levelAltered(level);
+#else
     level->levelWasAltered();
+#endif
     err = "Original restored as a separate level in Created Levels. Save normally to persist it.";
     session->push(GenSession::Entry::Kind::Status, err);
     return true;
