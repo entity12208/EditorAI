@@ -1,14 +1,14 @@
 {
- "geode": "5.10.1",
+ "geode": "6.0.0",
  "gd": {
-  "win": "2.2081",
-  "android": "2.2081",
-  "mac": "2.2081",
-  "ios": "2.2081"
+  "win": "2.2091",
+  "android": "2.2091",
+  "mac": "2.2091",
+  "ios": "2.2091"
  },
  "id": "entity12208.edit-ai",
  "name": "Editor AI",
- "version": "v2.1.12",
+ "version": "v2.2.0",
  "developer": "entity12208",
  "description": "Generate Geometry Dash levels using AI!",
  "dependencies": {
@@ -21,6 +21,12 @@
   }
  },
  "settings": {
+  "show-ai-provenance": {
+   "type": "bool",
+   "default": true,
+   "name": "Show AI provenance badges",
+   "description": "Show an AI badge on online level pages whose hidden data records EditorAI use. Pages fetch level data when needed. This display switch does not remove the marker."
+  },
   "_general-header": {
    "type": "title",
    "name": "Generation"
@@ -70,7 +76,7 @@
    "min": 0,
    "max": 20000,
    "name": "Target Objects",
-   "description": "Minimum total objects a generation must reach. The AI is asked to continue until it gets there (or extension rounds run out). <cg>0 = off</c>."
+   "description": "Optional detail budget used as a single review hint. The AI should spend objects on meaningful gameplay, structure, lighting and decoration; it is not a quality score or a padding quota. <cg>0 = off</c>."
   },
   "_placement-header": {
    "type": "title",
@@ -93,10 +99,10 @@
   "ai-ground-y": {
    "type": "int",
    "default": 105,
-   "min": 15,
+   "min": 105,
    "max": 300,
    "name": "Ground Y",
-   "description": "Editor Y of the visible ground line. 105 is default. Lower if blocks float; higher if they bury."
+   "description": "Preferred block-center row for authoring. This does not shift generated objects and is not a calibrated collision surface."
   },
   "edit-target-ops": {
    "type": "int",
@@ -114,7 +120,7 @@
    "type": "string",
    "default": "premium",
    "name": "Quality Preset",
-   "description": "One-click presets for speed versus quality. <cg>Premium</c> is the default and keeps working until the AI says the level is done. Choose Balanced or Fast when you want less work.",
+   "description": "<cg>Premium</c> enables visual review, decoration and iterative refinement. Balanced reduces refinement work; Fast disables extra review. Advanced edits make a Custom setup.",
    "one-of": [
     "fast",
     "balanced",
@@ -163,11 +169,11 @@
    "type": "bool",
    "default": true,
    "name": "Final Self-Check",
-   "description": "One extra round after refinements where the AI scores its own level and patches the weakest area (or confirms it's good). Costs at most one additional API call."
+   "description": "Review visible weaknesses and request repairs before finishing. Premium also reviews native opening frames. Uses additional AI requests."
   },
   "enable-vision": {
    "name": "Vision (level snapshots)",
-   "description": "When the model supports images (Claude, Gemini, GPT-4o, LLaVA...), attach a rendered snapshot of the level to review and follow-up turns so the AI can SEE what it built.",
+   "description": "When the model supports images (Claude, Gemini, GPT-6, Qwen3.6...), attach a rendered snapshot of the level to review and follow-up turns so the AI can SEE what it built.",
    "type": "bool",
    "default": true
   },
@@ -183,25 +189,13 @@
    "name": "Copilot Mode",
    "description": "While you edit, EditorAI watches for death zones and physics problems and automatically proposes a fix blueprint (you still accept or deny). At most one auto-fix every 2 minutes."
   },
-  "subagent-provider": {
-   "type": "string",
-   "default": "same",
-   "name": "Subagent Provider",
-   "description": "The consultant used by ask_subagent. <cy>same</c> copies the main provider and model. <cy>platinum</c> uses the free community Ollama network independently of the main provider."
-  },
-  "subagent-model": {
-   "type": "string",
-   "default": "",
-   "name": "Subagent Model",
-   "description": "Model name for the subagent provider. Empty uses that provider's configured model."
-  },
   "_provider-header": {
    "type": "title",
    "name": "Providers"
   },
   "gemini-model": {
    "type": "string",
-   "default": "gemini-3-flash",
+   "default": "gemini-3.8-flash",
    "name": "Gemini Model",
    "description": "Use <cg>Fetch model list</c> in the in-mod Provider tab to pull the live list, or type any Gemini model id."
   },
@@ -217,7 +211,7 @@
   },
   "claude-model": {
    "type": "string",
-   "default": "claude-sonnet-4-6",
+   "default": "claude-sonnet-5-5",
    "name": "Claude Model",
    "description": "Use <cg>Fetch model list</c> in the in-mod Provider tab to pull the live list, or type any Claude model id."
   },
@@ -233,7 +227,7 @@
   },
   "openai-model": {
    "type": "string",
-   "default": "gpt-4o",
+   "default": "gpt-6.1-sol",
    "name": "OpenAI Model",
    "description": "Use <cg>Fetch model list</c> in the in-mod Provider tab to pull the live list, or type any OpenAI model id."
   },
@@ -249,7 +243,7 @@
   },
   "ministral-model": {
    "type": "string",
-   "default": "ministral-8b-latest",
+   "default": "ministral-8b-2512",
    "name": "Mistral Model",
    "description": "Use <cg>Fetch model list</c> in the in-mod Provider tab to pull the live list, or type any Mistral model id."
   },
@@ -265,7 +259,7 @@
   },
   "huggingface-model": {
    "type": "string",
-   "default": "meta-llama/Llama-3.1-8B-Instruct",
+   "default": "Qwen/Qwen3.8-27B",
    "name": "HF Model",
    "description": "Repo-style id, e.g. meta-llama/Llama-3.1-8B-Instruct."
   },
@@ -281,9 +275,9 @@
   },
   "openrouter-model": {
    "type": "string",
-   "default": "google/gemini-2.5-flash",
+   "default": "google/gemini-3.8-flash",
    "name": "OpenRouter Model",
-   "description": "Provider/model slug, e.g. google/gemini-2.5-flash or anthropic/claude-3.5-sonnet."
+   "description": "Provider/model slug, e.g. google/gemini-3.8-flash or anthropic/claude-sonnet-5.5."
   },
   "openrouter-api-key": {
    "type": "string",
@@ -297,7 +291,7 @@
   },
   "deepseek-model": {
    "type": "string",
-   "default": "deepseek-chat",
+   "default": "deepseek-flash",
    "name": "DeepSeek Model",
    "description": "Use <cg>Fetch model list</c> in the in-mod Provider tab to pull the live list, or type any DeepSeek model id."
   },
@@ -313,7 +307,7 @@
   },
   "groq-model": {
    "type": "string",
-   "default": "llama-3.3-70b-versatile",
+   "default": "openai/gpt-oss-120b",
    "name": "Groq Model",
    "description": "Pick a preset or type any Groq model id in the in-mod Provider tab. Use <cg>Fetch model list</c> to pull the live list."
   },
@@ -335,9 +329,9 @@
   },
   "ollama-model": {
    "type": "string",
-            "default": "entity12208/editorai:v2",
+   "default": "entity12208/editorai:v4-14b",
    "name": "Ollama Model Tag",
-   "description": "Tag as shown by `ollama list`. e.g. entity12208/editorai:v3-7b."
+   "description": "Tag as shown by `ollama list`. e.g. entity12208/editorai:v4-14b (about 9 GB to download), or v3-7b for smaller machines."
   },
   "ollama-timeout": {
    "type": "int",
@@ -494,11 +488,33 @@
    "default": false,
    "name": "Auto-Share Generations (Telemetry)",
    "description": "Opt-in. While ON, <cy>every generation</c> is uploaded automatically to the community training collector: prompt, settings, generated objects, and ratings (yours and the AI's self-review). Never your identity, never API keys. Levels rated above 5 become training data for the free community models."
+  },
+  "native-interface": {
+   "type": "bool",
+   "default": false,
+   "name": "Use native studio menu",
+   "description": "Use the native touch-friendly studio instead of the desktop overlay. Phones and tablets always use the native studio. Reopen the editor or main menu after changing this."
+  },
+  "menu-scale": {
+   "type": "int",
+   "default": 100,
+   "min": 75,
+   "max": 150,
+   "name": "Desktop menu scale (%)",
+   "description": "Text and controls scale together. The default adapts to your game window; 100% is recommended."
+  },
+  "ollama-url": {
+   "type": "string",
+   "default": "http://localhost:11434",
+   "name": "Ollama Server URL",
+   "description": "For a phone or tablet, enter your computer server address, for example http://192.168.1.10:11434. Localhost refers to this device."
   }
  },
  "resources": {
   "files": [
-   "resources/object_ids.json"
+   "resources/object_ids.json",
+   "resources/EditorAI-Sans.ttf",
+   "resources/EditorAI-Sans-LICENSE.txt"
   ]
  },
  "tags": [

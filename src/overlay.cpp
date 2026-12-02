@@ -7,6 +7,9 @@
 #ifdef EDITORAI_HAS_IMGUI
 
 #include "sessions.hpp"
+#include "native_studio.hpp"
+#include "ui_layout.hpp"
+#include "game_replay.hpp"
 #include <Geode/Geode.hpp>
 #ifdef GEODE_IS_DESKTOP
 #include <Geode/modify/CCKeyboardDispatcher.hpp>
@@ -27,7 +30,7 @@ namespace {
 // User-tunable via Settings → Theme (persisted as hex in saved values).
 // The non-themed semantic colors (dim/error/ok/warn) stay fixed.
 ImVec4 COL_ACCENT {0.36f, 0.69f, 1.00f, 1.f};
-ImVec4 COL_BG     {0.09f, 0.10f, 0.12f, 1.f};
+ImVec4 COL_BG     {0.045f, 0.047f, 0.052f, 1.f};
 ImVec4 COL_USER   {0.45f, 0.85f, 1.00f, 1.f};
 ImVec4 COL_AI     {0.45f, 0.95f, 0.55f, 1.f};
 ImVec4 COL_TOOL   {1.00f, 0.78f, 0.30f, 1.f};
@@ -39,12 +42,21 @@ constexpr ImVec4 COL_WARN {1.00f, 0.85f, 0.35f, 1.f};
 struct ThemeSlot { const char* key; const char* label; ImVec4* col; ImVec4 def; };
 ThemeSlot THEME_SLOTS[] = {
     {"ui-col-accent", "accent",      &COL_ACCENT, {0.36f, 0.69f, 1.00f, 1.f}},
-    {"ui-col-bg",     "background",  &COL_BG,     {0.09f, 0.10f, 0.12f, 1.f}},
+    {"ui-col-bg",     "background",  &COL_BG,     {0.045f, 0.047f, 0.052f, 1.f}},
     {"ui-col-user",   "your messages", &COL_USER, {0.45f, 0.85f, 1.00f, 1.f}},
     {"ui-col-ai",     "AI messages", &COL_AI,     {0.45f, 0.95f, 0.55f, 1.f}},
     {"ui-col-tool",   "tool calls",  &COL_TOOL,   {1.00f, 0.78f, 0.30f, 1.f}},
 };
 bool g_themeLoaded = false;
+ImGuiStyle g_baseStyle;
+float g_uiScale = 1.f;
+bool g_showArchived = false;
+bool g_resetPanelSize = false;
+bool g_historyOpen = true;
+bool g_activityOpen = false;
+int g_workspacePage = 0;
+std::string g_actionNotice;
+float g_actionNoticeTtl = 0.f;
 
 std::string vecToHex(const ImVec4& v) {
     return fmt::format("{:02X}{:02X}{:02X}",
@@ -79,8 +91,8 @@ void applyThemeFrame() {
         return ImVec4(c.x * f, c.y * f, c.z * f, a);
     };
     auto* c = ImGui::GetStyle().Colors;
-    c[ImGuiCol_WindowBg]       = ImVec4(COL_BG.x, COL_BG.y, COL_BG.z, 0.97f);
-    c[ImGuiCol_ChildBg]        = lift(COL_BG, 0.02f, 0.60f);
+    c[ImGuiCol_WindowBg]       = ImVec4(COL_BG.x, COL_BG.y, COL_BG.z, 1.f);
+    c[ImGuiCol_ChildBg]        = lift(COL_BG, 0.02f, 1.f);
     c[ImGuiCol_PopupBg]        = lift(COL_BG, 0.03f, 0.98f);
     c[ImGuiCol_FrameBg]        = lift(COL_BG, 0.07f);
     c[ImGuiCol_FrameBgHovered] = lift(COL_BG, 0.11f);
@@ -94,7 +106,11 @@ void applyThemeFrame() {
     c[ImGuiCol_Tab]            = lift(COL_BG, 0.05f);
     c[ImGuiCol_TabHovered]     = dim(COL_ACCENT, 0.55f);
     c[ImGuiCol_TabSelected]    = dim(COL_ACCENT, 0.45f);
-    c[ImGuiCol_TitleBgActive]  = dim(COL_ACCENT, 0.30f);
+    c[ImGuiCol_TitleBgActive]  = lift(COL_BG, 0.015f);
+    c[ImGuiCol_TitleBg]        = lift(COL_BG, 0.015f);
+    c[ImGuiCol_Border]         = lift(COL_BG, 0.09f, .65f);
+    c[ImGuiCol_Text]           = ImVec4(.90f,.93f,.97f,1.f);
+    c[ImGuiCol_Separator]      = lift(COL_BG, .12f);
     c[ImGuiCol_CheckMark]      = COL_ACCENT;
     c[ImGuiCol_SliderGrab]     = COL_ACCENT;
     c[ImGuiCol_SliderGrabActive] = lift(COL_ACCENT, 0.15f);
@@ -126,6 +142,7 @@ struct OverlayState {
     char genPrompt[4096] = {};
     int  genTarget = -1;            // -1 current, -2 new, >=0 local index
     bool genReplace = false;
+    int genMode = 0; // build / read-only plan / read-only chat
     std::string genError;
     float genErrorTtl = 0.f;        // seconds the error line stays visible
     std::vector<LocalLevelInfo> levels;
@@ -440,39 +457,11 @@ void settingCombo(const char* label, const char* id,
 // profile writes the underlying settings immediately; the individual toggles
 // below stay fully adjustable afterward.
 void applyQualityProfile(const std::string& name) {
-    if (name == "fast") {
-        editoraiSetInt("refinement-rounds", 1);
-        editoraiSetBool("refine-until-done", false);
-        editoraiSetBool("two-pass-generation", false);
-        editoraiSetBool("enable-vision", false);
-        editoraiSetBool("enable-self-critique", false);
-    } else if (name == "premium") {
-        editoraiSetInt("refinement-rounds", 5);
-        editoraiSetBool("refine-until-done", true);
-        editoraiSetBool("two-pass-generation", true);
-        editoraiSetBool("enable-vision", true);
-        editoraiSetBool("enable-self-critique", true);
-    } else {  // balanced — a user-selected quicker compromise
-        editoraiSetInt("refinement-rounds", 3);
-        editoraiSetBool("refine-until-done", true);
-        editoraiSetBool("two-pass-generation", true);
-        editoraiSetBool("enable-vision", true);
-        editoraiSetBool("enable-self-critique", true);
-    }
-    editoraiSetStr("quality-profile", name);
+    editoraiApplyQualityProfile(name);
 }
 
 bool qualityProfileMatches(const std::string& name) {
-    int rounds = (int)editoraiGetInt("refinement-rounds");
-    bool untilDone = editoraiGetBool("refine-until-done");
-    bool twoPass = editoraiGetBool("two-pass-generation");
-    bool vision = editoraiGetBool("enable-vision");
-    bool critique = editoraiGetBool("enable-self-critique");
-    if (name == "fast")
-        return rounds == 1 && !untilDone && !twoPass && !vision && !critique;
-    if (name == "premium")
-        return rounds == 5 && untilDone && twoPass && vision && critique;
-    return rounds == 3 && untilDone && twoPass && vision && critique;
+    return editoraiQualityProfileMatches(name);
 }
 
 // Combo + tip for the quality preset row.
@@ -1046,40 +1035,38 @@ void providerModelWidget(const std::string& p) {
                       "any model id.";
     if (p == "gemini")
         settingModelCombo("gemini-model",
-            {"gemini-3-flash", "gemini-3-pro", "gemini-2.5-flash", "gemini-2.5-pro"}, tip);
+            {"gemini-3.8-flash", "gemini-4-argon", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"}, tip);
     else if (p == "claude")
         settingModelCombo("claude-model",
-            {"claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"}, tip);
+            {"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"}, tip);
     else if (p == "openai")
         settingModelCombo("openai-model",
-            {"gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini"}, tip);
+            {"gpt-6.1-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6-astra"}, tip);
     else if (p == "ministral")
         settingModelCombo("ministral-model",
-            {"ministral-3b-latest", "ministral-8b-latest", "mistral-small-latest",
-             "mistral-medium-latest", "mistral-large-latest"}, tip);
+            {"ministral-3b-2512", "ministral-8b-2512", "mistral-small-latest",
+             "ministral-14b-2512", "mistral-large-latest"}, tip);
     else if (p == "deepseek")
         settingModelCombo("deepseek-model",
-            {"deepseek-chat", "deepseek-reasoner", "deepseek-coder"}, tip);
+            {"deepseek-flash", "deepseek-v4-pro"}, tip);
     else if (p == "groq")
         settingModelCombo("groq-model",
             {"llama-3.3-70b-versatile", "llama-3.1-8b-instant",
-             "openai/gpt-oss-120b", "openai/gpt-oss-20b",
-             "moonshotai/kimi-k2-instruct"}, tip);
+             "openai/gpt-oss-120b", "openai/gpt-oss-20b"}, tip);
     else if (p == "huggingface")
         settingModelCombo("huggingface-model",
-            {"meta-llama/Llama-3.1-8B-Instruct", "Qwen/Qwen2.5-7B-Instruct"}, tip);
+            {"Qwen/Qwen3.8-27B", "Qwen/Qwen3.5-9B"}, tip);
     else if (p == "openrouter")
         settingModelCombo("openrouter-model",
-            {"google/gemini-2.5-flash", "anthropic/claude-sonnet-4",
-             "openai/gpt-4o", "meta-llama/llama-3.3-70b-instruct"}, tip);
+            {"google/gemini-3.8-flash", "anthropic/claude-sonnet-5.5",
+             "openai/gpt-6.1-sol", "deepseek/deepseek-v4.1-flash"}, tip);
     else if (p == "ollama")
         ollamaModelSelector();
     else if (p == "lm-studio")
         settingText("model", "lm-studio-model", "default", false, tip, true);
     else if (p == "llama-cpp")
         settingText("model", "llama-cpp-model", "default", false, tip, true);
-    else if (p == "manual")
-        ImGui::TextColored(COL_DIM, "Copy prompt, paste reply.");
+    else if (p == "manual") {}
     else
         settingText("model", "custom-provider-model", "model name", false, tip, true);
 }
@@ -1113,30 +1100,15 @@ void renderEntry(const GenSession::Entry& e, int idx) {
     using K = GenSession::Entry::Kind;
     ImGui::PushID(idx);
     switch (e.kind) {
-        case K::User: case K::Assistant: {
-            // Chat card: thin accent bar down the message's left edge —
-            // role-colored, reads like a conversation instead of a log.
-            const ImVec4& roleCol = e.kind == K::User ? COL_USER : COL_AI;
+        case K::User: case K::Assistant: case K::Review: {
             ImGui::Spacing();
-            ImVec2 barTop = ImGui::GetCursorScreenPos();
-            ImGui::Indent(10.f);
-            ImGui::TextColored(roleCol, e.kind == K::User ? "You" : "AI");
-            // The AI writes markdown; the user's own text is shown verbatim.
-            if (e.kind == K::Assistant)
-                md::render(e.text, ImVec4(0.90f, 0.90f, 0.92f, 1.f),
-                           transcriptWrapW(10.f));
-            else
-                ImGui::TextWrapped("%s", e.text.c_str());
-            ImGui::Unindent(10.f);
-            float barBot = ImGui::GetCursorScreenPos().y -
-                           ImGui::GetStyle().ItemSpacing.y;
-            if (barBot > barTop.y) {
-                ImVec4 barCol = roleCol; barCol.w = 0.65f;
-                ImGui::GetWindowDrawList()->AddRectFilled(
-                    ImVec2(barTop.x + 1.f, barTop.y),
-                    ImVec2(barTop.x + 4.f, barBot),
-                    ImGui::GetColorU32(barCol), 2.f);
-            }
+            bool user = e.kind == K::User;
+            ImGui::Indent(user ? 32.f * g_uiScale : 8.f * g_uiScale);
+            ImGui::TextColored(COL_DIM, user ? "You" : e.kind==K::Review ? "Visual review · same model" : "EditorAI");
+            if (!user) md::render(e.text, ImVec4(.93f,.93f,.94f,1.f), transcriptWrapW(10.f));
+            else ImGui::TextWrapped("%s", e.text.c_str());
+            ImGui::Unindent(user ? 32.f * g_uiScale : 8.f * g_uiScale);
+            ImGui::Spacing();
             break;
         }
         case K::Thinking:
@@ -1172,7 +1144,9 @@ void renderEntry(const GenSession::Entry& e, int idx) {
             break;
         }
         case K::Error:
-            ImGui::TextColored(COL_ERR, "%s", e.text.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, COL_ERR);
+            ImGui::TextWrapped("%s", e.text.c_str());
+            ImGui::PopStyleColor();
             break;
     }
     ImGui::PopID();
@@ -1181,255 +1155,138 @@ void renderEntry(const GenSession::Entry& e, int idx) {
 void composerBody(float dt);   // the "+ new chat" pane (defined below)
 
 void tabChat(float dt) {
-    auto& sessions = genSessions();
-    // No sessions → the composer IS the view. Sync the flag (not just a
-    // local) so the first session appearing from any source — copilot
-    // included — doesn't silently flip the pane.
-    if (sessions.empty()) g_st.composing = true;
-
-    // A deferred-target Generate (new level / picked level) creates its
-    // session only when the editor opens: jump to it the moment it exists,
-    // and never latch onto an older session in the meantime.
-    if (g_st.pendingSelectAfter >= 0) {
-        for (int i = (int)sessions.size() - 1; i >= 0; --i) {
-            if (sessions[i] && sessions[i]->id > g_st.pendingSelectAfter) {
-                g_st.selectedSessionId  = sessions[i]->id;
-                g_st.pendingSelectAfter = -1;
-                g_st.composing = false;
-                memset(g_st.chatInput, 0, sizeof(g_st.chatInput));
-                break;
-            }
+    auto& sessions=genSessions();
+    if(sessions.empty()) g_st.composing=true;
+    if(g_st.pendingSelectAfter>=0) for(auto it=sessions.rbegin();it!=sessions.rend();++it) {
+        if(*it && (*it)->id>g_st.pendingSelectAfter) {
+            g_st.selectedSessionId=(*it)->id;g_st.pendingSelectAfter=-1;g_st.composing=false;
+            memset(g_st.chatInput,0,sizeof(g_st.chatInput));break;
         }
     }
-    bool composing = g_st.composing;
-
-    ImGui::BeginChild("list", ImVec2(210, 0), ImGuiChildFlags_None);
-    {
-        // New chat — selecting it swaps the right pane to the composer.
-        ImGui::PushStyleColor(ImGuiCol_Text, COL_ACCENT);
-        if (ImGui::Selectable("+  new chat", composing))
-            g_st.composing = true;
-        ImGui::PopStyleColor();
-        tipIfHovered("Describe a level and pick where it goes - the "
-                     "conversation continues right here once it starts.");
-        ImGui::Separator();
-    }
-    if (!sessions.empty()) {
-        bool anyFinished = false;
-        for (auto& s : sessions)
-            if (s && (s->state == GenSession::State::Done ||
-                      s->state == GenSession::State::Failed)) { anyFinished = true; break; }
-        if (anyFinished) {
-            if (ImGui::SmallButton("clear finished")) {
-                auto& all = genSessions();
-                all.erase(std::remove_if(all.begin(), all.end(), [](auto& s) {
-                    return !s || s->state == GenSession::State::Done ||
-                                 s->state == GenSession::State::Failed;
-                }), all.end());
+    if(g_historyOpen) {
+        ImGui::BeginChild("history",ImVec2(std::min(210.f*g_uiScale,ImGui::GetContentRegionAvail().x*.28f),0));
+        if(ImGui::Selectable("+  New chat",g_st.composing)) {g_st.composing=true;g_st.pendingSelectAfter=-1;memset(g_st.genPrompt,0,sizeof(g_st.genPrompt));editoraiSetSavedStr("ov-gen-prompt","");}
+        ImGui::Spacing(); ImGui::Spacing();
+        ImGui::TextColored(COL_DIM,"Conversations");
+        ImGui::SameLine();
+        if(ImGui::SmallButton("...##history")) ImGui::OpenPopup("History options");
+        if(ImGui::BeginPopup("History options")) {
+            ImGui::Checkbox("Show archived",&g_showArchived);
+            if(ImGui::MenuItem("Archive finished chats")) {
+                for(auto& item:sessions) if(item && (item->state==GenSession::State::Done || item->state==GenSession::State::Failed)) {
+                    item->archived=true;item->enginePtr=nullptr;item->engineRef=nullptr;
+                }
                 editoraiMarkSessionsDirty();
             }
-            tipIfHovered("Remove all finished/failed sessions from this list "
-                         "(running ones stay).");
-            ImGui::Separator();
+            ImGui::EndPopup();
         }
-    }
-    int64_t nowSecs = (int64_t)std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    for (int i = (int)sessions.size() - 1; i >= 0; --i) {
-        auto& s = sessions[i];
-        if (!s) continue;
-        ImGui::PushID(i);
-        bool sel = !composing && g_st.selectedSessionId == s->id;
-        std::string label = fmt::format("#{}  {}", s->id,
-            s->title.empty() ? "(untitled)" : s->title);
-        if (ImGui::Selectable(label.c_str(), sel)) {
-            g_st.composing = false;
-            g_st.pendingSelectAfter = -1;   // explicit pick beats auto-jump
-            if (g_st.selectedSessionId != s->id) {
-                g_st.selectedSessionId = s->id;
-                memset(g_st.chatInput, 0, sizeof(g_st.chatInput));
+        ImGui::Spacing();
+        for(auto it=sessions.rbegin();it!=sessions.rend();++it) {
+            auto const& session=*it;if(!session || (session->archived && !g_showArchived)) continue;
+            ImGui::PushID(session->id);
+            std::string title=session->title.empty()?"Untitled":session->title;
+            auto full=title;float width=std::max(30.f,ImGui::GetContentRegionAvail().x-18.f);
+            while(title.size()>3 && ImGui::CalcTextSize((title+"...").c_str()).x>width)
+                GenSession::utf8Trim(title,title.size()-1);
+            if(title!=full) title+="...";
+            if(ImGui::Selectable(title.c_str(),!g_st.composing && g_st.selectedSessionId==session->id)) {
+                if(g_st.selectedSessionId!=session->id) memset(g_st.chatInput,0,sizeof(g_st.chatInput));
+                g_st.selectedSessionId=session->id;g_st.composing=false;g_st.pendingSelectAfter=-1;
             }
-        }
-        ImGui::Indent(14.f);
-        {
-            // Status dot + state text — a colored dot reads faster than
-            // colored words.
-            ImVec2 c = ImGui::GetCursorScreenPos();
-            ImGui::GetWindowDrawList()->AddCircleFilled(
-                ImVec2(c.x + 4.f, c.y + ImGui::GetTextLineHeight() * 0.55f),
-                3.5f, ImGui::GetColorU32(stateColor(s->state)));
-            ImGui::Dummy(ImVec2(11.f, 0.f));
-            ImGui::SameLine(0.f, 0.f);
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, stateColor(s->state));
-        ImGui::TextUnformatted(s->stateName());
-        ImGui::PopStyleColor();
-        if (s->startedAt > 0 && nowSecs > s->startedAt) {
-            int64_t age = nowSecs - s->startedAt;
-            std::string ageStr =
-                age < 60      ? std::string("just now") :
-                age < 3600    ? fmt::format("{}m ago", age / 60) :
-                age < 86400   ? fmt::format("{}h ago", age / 3600) :
-                                fmt::format("{}d ago", age / 86400);
-            ImGui::SameLine();
-            ImGui::TextColored(COL_DIM, "%s", ageStr.c_str());
-        }
-        if (s->restored) {
-            ImGui::SameLine();
-            ImGui::TextColored(COL_DIM, "(restored)");
-        }
-        if (!s->flowPhase.empty() && s->flowPhase != "idle") {
-            ImGui::Indent(14.f);
-            ImGui::TextColored(COL_DIM, "%s", s->flowPhase.c_str());
-            ImGui::Unindent(14.f);
-        }
-        ImGui::Unindent(14.f);
-        ImGui::PopID();
-    }
-    ImGui::EndChild();
-    ImGui::SameLine();
-
-    // Composer pane — "new chat" picked (or nothing exists yet).
-    if (composing) {
-        ImGui::BeginChild("composer", ImVec2(0, 0), ImGuiChildFlags_None);
-        composerBody(dt);
-        ImGui::EndChild();
-        return;
-    }
-
-    // Selected session (auto-select newest when nothing valid is selected —
-    // but never while a deferred Generate is waiting for ITS session).
-    std::shared_ptr<GenSession> sel;
-    for (auto& s : sessions)
-        if (s && s->id == g_st.selectedSessionId) { sel = s; break; }
-    if (!sel && g_st.pendingSelectAfter < 0)
-        for (int i = (int)sessions.size() - 1; i >= 0; --i)
-            if (sessions[i]) {
-                sel = sessions[i];
-                g_st.selectedSessionId = sel->id;
-                // Auto-select is still a selection change — never let typed
-                // text carry over to a different session.
-                memset(g_st.chatInput, 0, sizeof(g_st.chatInput));
-                break;
-            }
-
-    bool showRating = sel && sel->needsRating;
-    // (No Share button anymore: with telemetry on, every output uploads
-    // automatically — once at completion and again with the rating.)
-    bool showRetry  = sel && !showRating && !sel->fbPrompt.empty() &&
-                      (sel->state == GenSession::State::Done ||
-                       sel->state == GenSession::State::Failed);
-
-    ImGui::BeginChild("chatcol", ImVec2(0, 0), ImGuiChildFlags_None);
-    float footerH = ImGui::GetFrameHeightWithSpacing() +
-        ((showRating || showRetry)
-            ? ImGui::GetFrameHeightWithSpacing() : 0.f);
-    ImGui::BeginChild("transcript", ImVec2(0, -footerH), ImGuiChildFlags_Borders);
-    if (sel) {
-        bool pinBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.f;
-        // Render the newest 150 entries — full 400-entry transcripts cost
-        // real CPU every frame and nobody scrolls that far back.
-        size_t start = sel->transcript.size() > 150
-            ? sel->transcript.size() - 150 : 0;
-        if (start > 0)
-            ImGui::TextColored(COL_DIM, "(%d older entries not shown)",
-                               (int)start);
-        for (size_t i = start; i < sel->transcript.size(); ++i)
-            renderEntry(sel->transcript[i], (int)i);
-        // Show an elapsed-time heartbeat while the complete response is
-        // pending, so a slow model does not look like a frozen mod.
-        if (sel->state == GenSession::State::Running && !sel->liveStatus.empty()) {
-            ImGui::Spacing();
-            ImGui::TextColored(COL_DIM, "AI %s", sel->liveStatus.c_str());
-        }
-        if (pinBottom) ImGui::SetScrollHereY(1.0f);
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, COL_DIM);
-        ImGui::TextWrapped(g_st.pendingSelectAfter >= 0
-            ? "Starting..."
-            : "Select a session.");
-        ImGui::PopStyleColor();
-    }
-    ImGui::EndChild();
-
-    if (showRating) {
-        ImGui::TextColored(COL_ACCENT, "Rate it:");
-        tipIfHovered("Ratings teach the AI your taste - high-rated levels "
-                     "become few-shot examples for future generations.");
-        for (int r = 1; r <= 10; ++r) {
-            ImGui::SameLine();
-            ImGui::PushID(900 + r);
-            if (ImGui::SmallButton(std::to_string(r).c_str()))
-                editoraiRateSession(sel, r);
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s",full.c_str(),session->stateName());
             ImGui::PopID();
         }
+        ImGui::EndChild();ImGui::SameLine();
+    }
+    ImGui::BeginChild("conversation",ImVec2(0,0));
+    // A bounded reading column leaves the whitespace that makes chat readable.
+    float available=ImGui::GetContentRegionAvail().x;
+    float inset=std::max(0.f,(available-760.f*g_uiScale)*.5f);
+    if(inset>0) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+inset);
+    ImGui::BeginChild("reading-column",ImVec2(std::max(1.f,available-2*inset),0));
+    if(g_st.composing) composerBody(dt);
+    else {
+        std::shared_ptr<GenSession> sel;
+        for(auto const& session:sessions) if(session && session->id==g_st.selectedSessionId) sel=session;
+        if(!sel && g_st.pendingSelectAfter<0) for(auto it=sessions.rbegin();it!=sessions.rend();++it) if(*it) {
+            sel=*it;g_st.selectedSessionId=sel->id;memset(g_st.chatInput,0,sizeof(g_st.chatInput));break;
+        }
+        if(sel) {
+            if(ImGui::SmallButton("Level ...")) ImGui::OpenPopup("Level actions");
+            ImGui::SameLine();ImGui::TextColored(COL_DIM,"%s",sel->stateName());
+            if(ImGui::BeginPopup("Level actions")) {
+                ImGui::TextDisabled("Revision %lld / %zu objects",(long long)sel->draftRevision,sel->draftObjects.size());
+                std::string result;
+                if(editoraiCanResumeBuild(sel) && ImGui::MenuItem("Resume build")) {editoraiResumeBuild(sel,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                if(ImGui::MenuItem("Play draft")) {editoraiPlayDraft(sel,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                if(ImGui::MenuItem("Save draft")) {editoraiExportDraft(sel,false,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                if(ImGui::MenuItem("Save play trace")) {editoraiExportDraft(sel,true,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                if(ImGui::MenuItem("Save draft views")) {editoraiExportViews(sel,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                if(ImGui::MenuItem("Export conversation")) {editoraiExportSession(sel,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                if(!sel->originalLevelString.empty() && ImGui::MenuItem("Recover original as new level")) {editoraiRecoverOriginal(sel,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                if(ImGui::MenuItem("Use prompt in new chat")) {snprintf(g_st.genPrompt,sizeof(g_st.genPrompt),"%s",sel->fbPrompt.c_str());editoraiSetSavedStr("ov-gen-prompt",g_st.genPrompt);g_st.composing=true;}
+                if(sel->needsRating && ImGui::BeginMenu("Rate generation")) {
+                    for(int r=1;r<=10;++r) if(ImGui::MenuItem(fmt::format("{} / 10",r).c_str())) editoraiRateSession(sel,r);
+                    if(ImGui::MenuItem("Skip")) {sel->needsRating=false;editoraiMarkSessionsDirty();}
+                    ImGui::EndMenu();
+                }
+                if(!result.empty()) {g_actionNotice=result;g_actionNoticeTtl=8.f;}
+                ImGui::Separator();ImGui::Checkbox("Show activity details",&g_activityOpen);
+                ImGui::EndPopup();
+            }
+            if(sel->state==GenSession::State::Staged) {
+                std::string result;
+                bool resumable=editoraiCanResumeBuild(sel);
+                ImGui::TextColored(COL_DIM,"%s",resumable?"Build interrupted":"Draft ready to review");ImGui::SameLine();
+                if(resumable) {if(ImGui::SmallButton("Resume build"))editoraiResumeBuild(sel,result);ImGui::SameLine();}
+                if(ImGui::SmallButton("Keep")) {editoraiReviewDraft(sel,1,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                ImGui::SameLine();if(ImGui::SmallButton("Discard")) {editoraiReviewDraft(sel,2,result);sel->push(GenSession::Entry::Kind::Status,result);}
+                if(!result.empty()) {g_actionNotice=result;g_actionNoticeTtl=8.f;}
+            }
+            if(sel->flowPhase=="cancelled") ImGui::TextColored(COL_WARN,"Build stopped - draft unfinished");
+            if(g_actionNoticeTtl>0.f) {g_actionNoticeTtl-=dt;ImGui::TextWrapped("%s",g_actionNotice.c_str());}
+        }
+        float footer=ImGui::GetFrameHeightWithSpacing()+12.f*g_uiScale;
+        ImGui::BeginChild("transcript",ImVec2(0,-footer));
+        if(sel) {
+            static int modeSession=-1;if(modeSession!=sel->id){modeSession=sel->id;g_st.chatMode=sel->conversationMode;}
+            bool pinBottom=ImGui::GetScrollY()>=ImGui::GetScrollMaxY()-4.f;
+            auto recovered=sel->recoveredDialogue();
+            for(size_t i=0;i<recovered.size();++i) renderEntry(recovered[i],-1-int(i));
+            auto visible=[](GenSession::Entry const& e){return g_activityOpen || GenSession::isDialogue(e.kind);};
+            size_t start=editorai::history::visibleTail(sel->transcript,150,visible);
+            for(size_t i=start;i<sel->transcript.size();++i) {
+                auto kind=sel->transcript[i].kind;
+                if(!g_activityOpen && !GenSession::isDialogue(kind)) continue;
+                renderEntry(sel->transcript[i],int(i));
+            }
+            if(sel->state==GenSession::State::Running) ImGui::TextColored(COL_DIM,"%s",sel->liveStatus.empty()?"Working...":sel->liveStatus.c_str());
+            if(pinBottom) ImGui::SetScrollHereY(1.f);
+        } else ImGui::TextDisabled("Opening level...");
+        ImGui::EndChild();
+        if(ImGui::Button("+##message")) ImGui::OpenPopup("Message options");
+        if(ImGui::BeginPopup("Message options")) {
+            static const char* modes[]{"Edit the level","Plan without changes","Chat without changes"};
+            for(int i=0;i<3;++i) if(ImGui::MenuItem(modes[i],nullptr,g_st.chatMode==i)) {g_st.chatMode=i;if(sel){sel->conversationMode=i;editoraiMarkSessionsDirty();}editoraiSetSavedInt("ov-chat-mode",i);}
+            if(sel && sel->draftObjects.size()==0 && sel->state!=GenSession::State::Running && ImGui::MenuItem("Build this plan in a new level")) {
+                int maxID=0;for(auto const& session:genSessions())if(session)maxID=std::max(maxID,session->id);
+                std::string error;if(!editoraiBuildFromPlan(sel,error)){g_actionNotice=error;g_actionNoticeTtl=8.f;}
+                else {g_st.pendingSelectAfter=maxID;g_st.selectedSessionId=-1;}
+            }
+            if(ImGui::MenuItem("Paste")) {auto value=utils::clipboard::read();GenSession::utf8Trim(value,sizeof(g_st.chatInput)-1);snprintf(g_st.chatInput,sizeof(g_st.chatInput),"%s",value.c_str());}
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();ImGui::SetNextItemWidth(std::max(40.f,ImGui::GetContentRegionAvail().x-76.f*g_uiScale));
+        bool enter=ImGui::InputTextWithHint("##chat",g_st.chatMode==0?"Ask EditorAI to change your level":g_st.chatMode==1?"Plan your level":"Message EditorAI",g_st.chatInput,sizeof(g_st.chatInput),ImGuiInputTextFlags_EnterReturnsTrue|TEXT_SELECTION_FLAGS,textSelectionCallback);
         ImGui::SameLine();
-        if (ImGui::SmallButton("skip")) {
-            sel->needsRating = false;
-            editoraiMarkSessionsDirty();  // skip must survive restarts too
+        if(sel && sel->state==GenSession::State::Running) {if(ImGui::Button("Stop",ImVec2(68.f*g_uiScale,0))) editoraiCancelSession(sel);}
+        else {
+            bool can=sel && g_st.chatInput[0];ImGui::BeginDisabled(!can);
+            if((ImGui::Button("Send",ImVec2(68.f*g_uiScale,0))||enter)&&can) {editoraiSendFollowUp(sel,g_st.chatInput,g_st.chatMode);memset(g_st.chatInput,0,sizeof(g_st.chatInput));}
+            ImGui::EndDisabled();
         }
-    } else if (showRetry) {
-        if (ImGui::SmallButton("retry with same prompt")) {
-            snprintf(g_st.genPrompt, sizeof(g_st.genPrompt), "%s",
-                     sel->fbPrompt.c_str());
-            editoraiSetSavedStr("ov-gen-prompt", g_st.genPrompt);
-            g_st.composing = true;
-        }
-        tipIfHovered("Copies this session's prompt into a new chat so you "
-                     "can tweak and re-run it.");
     }
-
-    // Export the full conversation to a text file (debugging / sharing).
-    if (sel) {
-        if (ImGui::SmallButton("export")) {
-            std::string err;
-            if (editoraiExportSession(sel, err))
-                ImGui::SetTooltip("%s", err.c_str());
-        }
-        tipIfHovered("Writes this session's full transcript (prompts, AI "
-                     "replies, tool calls, thinking) to session-<id>.txt in "
-                     "the mod's save folder.");
-        ImGui::SameLine();
-    }
-
-    // Chat mode: how the AI treats your next message.
-    static const char* MODES[] = {"Edit", "Plan", "Chat"};
-    ImGui::SetNextItemWidth(64.f);
-    if (ImGui::Combo("##chatmode", &g_st.chatMode, MODES, 3))
-        editoraiSetSavedInt("ov-chat-mode", g_st.chatMode);
-    tipIfHovered("Edit: the AI changes the level.\n"
-                 "Plan: it only writes a build plan - nothing is placed.\n"
-                 "Chat: it just answers - no script, no changes.");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 76.f);
-    bool enter = ImGui::InputTextWithHint("##chat", "message the AI...",
-        g_st.chatInput, sizeof(g_st.chatInput),
-        ImGuiInputTextFlags_EnterReturnsTrue | TEXT_SELECTION_FLAGS,
-        textSelectionCallback);
-    ImGui::SameLine();
-    if (sel && sel->state == GenSession::State::Running) {
-        if (ImGui::Button("Cancel", ImVec2(68, 0)))
-            editoraiCancelSession(sel);
-        tipIfHovered("Stop this generation now.");
-    } else {
-        // No read-only sessions: an engineless (restored) session rebuilds
-        // its AI context from the saved conversation on the next Send.
-        bool can = sel && g_st.chatInput[0] != '\0';
-        ImGui::BeginDisabled(!can);
-        if ((ImGui::Button("Send", ImVec2(68, 0)) || enter) && can) {
-            editoraiSendFollowUp(sel, g_st.chatInput, g_st.chatMode);
-            memset(g_st.chatInput, 0, sizeof(g_st.chatInput));
-        }
-        ImGui::EndDisabled();
-        if (sel && !sel->enginePtr)
-            tipIfHovered("Restored session - sending rebuilds the AI context "
-                         "from the saved conversation. Edit messages may ask "
-                         "you to open the session's level first.");
-        else
-            tipIfHovered("Send a follow-up. The current mode (left) decides "
-                         "whether it edits the level, plans, or just chats.");
-    }
-    ImGui::EndChild();
+    ImGui::EndChild();ImGui::EndChild();
 }
 
 // ── New-chat composer (the right pane of the Chat tab) ──────────────────────
@@ -1437,6 +1294,9 @@ void tabChat(float dt) {
 // compact strip under it. You type what you want and press Ctrl+Enter (or the
 // send button); the knobs are there when you want them, not in your way.
 void composerBody(float dt) {
+    // A main-menu conversation has no current editor to target. Keep an
+    // explicit saved-level selection, otherwise offer a usable new level.
+    if(g_st.genTarget==-1&&!LevelEditorLayer::get())g_st.genTarget=-2;
     if (!g_st.levelsFresh) {
         g_st.levels = editoraiListLocalLevels();
         g_st.levelsFresh = true;
@@ -1444,17 +1304,15 @@ void composerBody(float dt) {
     }
 
     bool manualProv = editoraiGetStr("ai-provider") == "manual";
-
-    // ── The prompt IS the interface ─────────────────────────────────────────
-    // Reserve room for the strip + button row below, and give the rest to the
-    // message box so it feels like a chat composer rather than a form field.
-    float footer = ImGui::GetFrameHeightWithSpacing() * 2.f + 34.f;
-    float inputH = std::max(ImGui::GetContentRegionAvail().y - footer, 90.f);
-    // Ctrl+Enter sends; plain Enter inserts a newline (multi-line prompts are
-    // common, so Enter must not fire the generation).
+    float top=std::max(18.f*g_uiScale,ImGui::GetContentRegionAvail().y*.28f);
+    ImGui::Dummy(ImVec2(0,top));
+    const char* greeting="What would you like to create?";
+    ImGui::SetCursorPosX(std::max(0.f,(ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize(greeting).x)*.5f));
+    ImGui::TextUnformatted(greeting);ImGui::Spacing();ImGui::Spacing();
+    float inputH=100.f*g_uiScale;
     bool sendNow = ImGui::InputTextMultiline("##prompt",
         g_st.genPrompt, sizeof(g_st.genPrompt), ImVec2(-1.f, inputH),
-        ImGuiInputTextFlags_EnterReturnsTrue | TEXT_SELECTION_FLAGS,
+        ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_EnterReturnsTrue | TEXT_SELECTION_FLAGS,
         textSelectionCallback) &&
         ImGui::GetIO().KeyCtrl;
     bool typing = ImGui::IsItemActive();
@@ -1479,53 +1337,23 @@ void composerBody(float dt) {
         (g_st.genTarget < (int)g_st.levels.size()
             ? g_st.levels[g_st.genTarget].name
             : "?");
-    ImGui::TextColored(COL_DIM, "to");
-    ImGui::SameLine(0.f, 4.f);
-    ImGui::SetNextItemWidth(150.f);
-    if (ImGui::BeginCombo("##target", preview.c_str())) {
-        if (ImGui::Selectable("current editor", g_st.genTarget == -1))
-            g_st.genTarget = -1;
-        if (ImGui::Selectable("+ new level", g_st.genTarget == -2))
-            g_st.genTarget = -2;
-        if (!g_st.levels.empty()) ImGui::Separator();
-        for (int i = 0; i < (int)g_st.levels.size(); ++i) {
-            ImGui::PushID(i);
-            std::string lbl = fmt::format("{} ({} obj)",
-                g_st.levels[i].name, g_st.levels[i].objectCount);
-            if (ImGui::Selectable(lbl.c_str(), g_st.genTarget == i))
-                g_st.genTarget = i;
-            ImGui::PopID();
-        }
+    if(ImGui::Button("+##creation")) ImGui::OpenPopup("Creation options");
+    if(ImGui::BeginPopup("Creation options")) {
+        ImGui::TextDisabled("Conversation mode");
+        for(int i=0;i<3;++i)if(ImGui::Selectable(i==0?"Build a level":i==1?"Plan without changes":"Chat without changes",g_st.genMode==i))g_st.genMode=i;
         ImGui::Separator();
-        if (ImGui::Selectable("refresh list")) g_st.levelsFresh = false;
-        ImGui::EndCombo();
-    }
-    tipIfHovered("Where the objects go: the level you're in, a brand-new "
-                 "level, or any of your created levels.");
-    if (g_st.genTarget != -2) {
-        ImGui::SameLine();
-        if (ImGui::Checkbox("replace", &g_st.genReplace))
-            editoraiSetSavedInt("ov-gen-replace", g_st.genReplace ? 1 : 0);
-        tipIfHovered("On: rebuild the level from scratch.\n"
-                     "Off: add to what's already there.");
-    }
-    ImGui::SameLine();
-    // Live summary of the knobs, click to expand.
-    static bool s_optionsOpen = false;
-    {
-        std::string diff = editoraiGetStr("difficulty");
-        std::string len  = editoraiGetStr("length");
-        std::string sty  = editoraiGetStr("style");
-        std::string sum  = fmt::format("{} | {} | {}",
-            diff.empty() ? "?" : diff, len.empty() ? "?" : len,
-            sty == "levelID" ? "reference" : (sty.empty() ? "?" : sty));
-        if (ImGui::SmallButton(fmt::format("{}  {}",
-                s_optionsOpen ? "v" : ">", sum).c_str()))
-            s_optionsOpen = !s_optionsOpen;
-        tipIfHovered("Difficulty, length and style. Click to change them.");
-    }
-
-    if (s_optionsOpen) {
+        ImGui::TextDisabled("Build into");
+        if(ImGui::Selectable("Current editor",g_st.genTarget==-1)) g_st.genTarget=-1;
+        if(ImGui::Selectable("New level",g_st.genTarget==-2)) g_st.genTarget=-2;
+        if(ImGui::BeginMenu("Choose saved level")) {
+            for(int i=0;i<int(g_st.levels.size());++i) {
+                ImGui::PushID(i);if(ImGui::MenuItem(g_st.levels[i].name.c_str(),nullptr,g_st.genTarget==i)) g_st.genTarget=i;ImGui::PopID();
+            }
+            if(ImGui::MenuItem("Refresh")) g_st.levelsFresh=false;
+            ImGui::EndMenu();
+        }
+        if(g_st.genTarget!=-2 && ImGui::Checkbox("Replace existing objects",&g_st.genReplace)) editoraiSetSavedInt("ov-gen-replace",g_st.genReplace?1:0);
+        ImGui::Separator();
         ImGui::Indent(8.f);
         // Difficulty: presets or a free-typed custom word.
         {
@@ -1621,13 +1449,16 @@ void composerBody(float dt) {
             if (ImGui::InputInt("target objects##tgtobj", &v, 100, 1000))
                 editoraiSetInt("target-object-count",
                                (int64_t)std::clamp(v, 0, 20000));
-            tipIfHovered("Minimum total objects the level must reach - the AI "
-                         "keeps building (densifying and decorating) until it "
-                         "gets there. 0 = let the AI decide.");
+            tipIfHovered("Optional detail budget, not a quality score. The AI "
+                         "reviews how to spend it on useful structure, lighting "
+                         "and decoration. 0 = let the AI decide.");
         }
         ImGui::Unindent(8.f);
+        ImGui::EndPopup();
     }
-
+    ImGui::SameLine();
+    if(ImGui::Button("Paste")) {auto value=utils::clipboard::read();GenSession::utf8Trim(value,sizeof(g_st.genPrompt)-1);snprintf(g_st.genPrompt,sizeof(g_st.genPrompt),"%s",value.c_str());editoraiSetSavedStr("ov-gen-prompt",g_st.genPrompt);}
+    ImGui::SameLine();
     // ── Send row ────────────────────────────────────────────────────────────
     bool can = g_st.genPrompt[0] != '\0';
     ImGui::BeginDisabled(!can);
@@ -1638,7 +1469,7 @@ void composerBody(float dt) {
         ImVec4(COL_ACCENT.x * 0.75f, COL_ACCENT.y * 0.75f, COL_ACCENT.z * 0.75f, 1.f));
     // Manual provider: "Send" becomes "Copy prompt for AI" (no network).
     const char* genLabel = manualProv ? "Copy prompt for AI" : "Send";
-    bool clicked = ImGui::Button(genLabel, ImVec2(manualProv ? 180 : 110, 30));
+    bool clicked = ImGui::Button(genLabel, ImVec2((manualProv ? 180.f : 110.f) * g_uiScale, ImGui::GetFrameHeight()));
     if ((clicked || (sendNow && can)) && can) {
         std::string err;
         bool replace = g_st.genTarget == -2 ? true : g_st.genReplace;
@@ -1654,7 +1485,8 @@ void composerBody(float dt) {
             editoraiGetStr("style") == "levelID" &&
             prompt.find("style:") == std::string::npos)
             prompt += fmt::format("\nstyle: {}", g_st.styleLevelId);
-        if (manualProv) {
+        if(manualProv && g_st.genMode>0) {g_st.genError="Plan and Chat need a connected provider.";g_st.genErrorTtl=6.f;}
+        else if (manualProv) {
             // Copy the full prompt to the clipboard for the current editor; a
             // "Build from clipboard" button appears below once it's pending.
             if (editoraiManualCopy(prompt, replace, err)) g_st.genError.clear();
@@ -1667,8 +1499,9 @@ void composerBody(float dt) {
             // never match — leaving the chat pane stuck on the placeholder.
             int maxIdBefore = 0;
             for (auto& s : genSessions()) if (s) maxIdBefore = std::max(maxIdBefore, s->id);
-            if (editoraiStartGeneration(g_st.genTarget, prompt, replace,
-                                        err, expectName)) {
+            bool started=g_st.genMode>0?editoraiStartReadOnly(prompt,g_st.genMode,err):
+                editoraiStartGeneration(g_st.genTarget,prompt,replace,err,expectName);
+            if (started) {
                 g_st.genError.clear();
                 memset(g_st.genPrompt, 0, sizeof(g_st.genPrompt));
                 editoraiSetSavedStr("ov-gen-prompt", "");
@@ -1686,10 +1519,11 @@ void composerBody(float dt) {
         }
     }
     ImGui::PopStyleColor(2);
+    ImGui::EndDisabled();
     // Manual: once a prompt is copied, offer Build-from-clipboard.
     if (manualProv && editoraiManualPending()) {
         ImGui::SameLine();
-        if (ImGui::Button("Build from clipboard", ImVec2(180, 30))) {
+        if (ImGui::Button("Build from clipboard", ImVec2(180.f * g_uiScale, ImGui::GetFrameHeight()))) {
             std::string err;
             if (editoraiManualBuild(err)) {
                 g_st.pendingSelectAfter = 0;
@@ -1699,23 +1533,17 @@ void composerBody(float dt) {
         }
         tipIfHovered("Reads your AI's reply from the clipboard and builds the level.");
     }
-    ImGui::EndDisabled();
     tipIfHovered("Start building. You can close this panel - or even the "
                  "editor - while it runs. (Ctrl+Enter also sends.)");
     ImGui::SameLine();
-    if (!can) {
-        ImGui::TextColored(COL_DIM, "describe the level first");
-    } else {
-        size_t plen = strlen(g_st.genPrompt);
-        ImGui::TextColored(plen > 400 ? COL_WARN : COL_DIM,
-            "%zu chars%s", plen,
-            plen > 400 ? "  (long prompts rarely help)" : "");
-    }
+    ImGui::TextColored(COL_DIM,"%s",g_st.genMode==1?"Plan only - no level changes":g_st.genMode==2?"Chat only - no level changes":preview.c_str());
 
     if (!g_st.genError.empty()) {
         if (g_st.genErrorTtl > 0.f) {
             g_st.genErrorTtl -= dt;
-            ImGui::TextColored(COL_ERR, "%s", g_st.genError.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, COL_ERR);
+            ImGui::TextWrapped("%s", g_st.genError.c_str());
+            ImGui::PopStyleColor();
         } else {
             g_st.genError.clear();  // keep state self-consistent post-TTL
         }
@@ -1728,14 +1556,19 @@ void tabSettings() {
         "gemini", "claude", "openai", "openrouter", "ministral",
         "huggingface", "deepseek", "groq", "ollama", "lm-studio", "llama-cpp",
         "custom", "manual"};
-    static const std::vector<const char*> SUB_PROVIDERS = {
-        "same", "platinum", "gemini", "claude", "openai", "openrouter",
-        "ministral", "huggingface", "deepseek", "groq", "ollama",
-        "lm-studio", "llama-cpp", "custom"};
 
+
+    static int category = 0;
+    static const char* categories[] = {"Connection", "Creation", "Interface", "Advanced"};
+    float categoryWidth = std::max(1.f, (ImGui::GetContentRegionAvail().x - 3.f * ImGui::GetStyle().ItemSpacing.x) / 4.f);
+    for (int i = 0; i < 4; ++i) {
+        if (i) ImGui::SameLine();
+        if (ImGui::Selectable(categories[i], category == i, 0, ImVec2(categoryWidth, ImGui::GetFrameHeight()))) category = i;
+    }
+    ImGui::Separator();
     ImGui::BeginChild("settingsScroll", ImVec2(0, 0));
 
-    if (ImGui::CollapsingHeader("Provider", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (category == 0 && ImGui::CollapsingHeader("Provider", ImGuiTreeNodeFlags_DefaultOpen)) {
         // Provider picker with local-backend auto-detect tags.
         {
             std::string detected = editoraiDetectedBackends();
@@ -1776,7 +1609,7 @@ void tabSettings() {
             // Test connection — a real authenticated probe of the current
             // provider (the same endpoints the AI generation calls).
             ImGui::SameLine();
-            if (ImGui::SmallButton("Test connection")) editoraiTestProvider();
+            if (p!="manual" && ImGui::SmallButton("Test connection")) editoraiTestProvider();
             tipIfHovered("Sends a tiny authenticated request to this provider "
                          "to confirm the key/URL work before you generate.");
             std::string tstat = editoraiTestStatus();
@@ -1787,6 +1620,7 @@ void tabSettings() {
             }
         }
         if (p == "ollama") {
+            settingText("server URL", "ollama-url", "http://localhost:11434", false, "Use your computer server address on phones and tablets.", true);
             settingToggle("Use Platinum (community cloud)", "use-platinum",
                 "Routes through the VLT GG-hosted volunteer network instead "
                 "of localhost. Prompts run on donor machines - don't put "
@@ -1810,10 +1644,9 @@ void tabSettings() {
             settingText("API key", "custom-provider-api-key", "", true,
                 "Stored locally, only ever sent to YOUR endpoint.", true);
             settingText("auth header", "custom-provider-auth",
-                "Authorization: Bearer ${KEY}", false,
+                "Authorization: Bearer ${KEY}", true,
                 "How the key is attached. ${KEY} is replaced with it.");
         } else if (p == "manual") {
-            ImGui::TextColored(COL_DIM, "Copy prompt, paste reply, then Build.");
         } else {
             settingText("API key", p + "-api-key", "paste key", true,
                 "Stored locally on this device and only sent to the "
@@ -1834,23 +1667,10 @@ void tabSettings() {
                                    "%s", st.c_str());
             }
         }
-        ImGui::Separator();
-        ImGui::TextColored(COL_DIM, "Assistant AI");
-        settingCombo("assistant", "subagent-provider", SUB_PROVIDERS,
-            "Same copies the main AI. Platinum uses the community network.");
-        std::string subProvider = editoraiGetStr("subagent-provider");
-        if (!subProvider.empty() && subProvider != "same" && subProvider != "platinum")
-            settingText("assistant model", "subagent-model",
-                "provider default", false, "Assistant model.", true);
+        ImGui::TextDisabled("The AI can request focused subagent reviews automatically.");
     }
 
-    if (ImGui::CollapsingHeader("Generation")) {
-        // No max-objects setting: the AI sizes to the request. The user can
-        // say "about 500 objects" in their prompt if they care.
-        ImGui::TextColored(COL_DIM, "Name a reference level; the AI finds it.");
-    }
-
-    if (ImGui::CollapsingHeader("Placement & Editor")) {
+    if (category == 1 && ImGui::CollapsingHeader("Placement & Editor")) {
         settingToggle("live block placement", "live-placement",
             "Blocks appear in the editor as the AI produces each round - "
             "you watch the level grow instead of waiting for the end. "
@@ -1858,8 +1678,8 @@ void tabSettings() {
         settingInt("spawn speed", "spawn-batch-size", 1, 100,
             "Ghost objects placed per tick while a blueprint appears. "
             "Higher = faster, choppier on weak devices.");
-        settingInt("ground Y", "ai-ground-y", 15, 300,
-            "The Y coordinate the AI treats as ground level (GD default 105).");
+        settingInt("authoring row Y", "ai-ground-y", 15, 300,
+            "Preferred object-center row. Native classic ground top is Y=90, grounded cube center Y=105 and a flush full block center Y=75. This does not move the game floor.");
         settingInt("edit workload target", "edit-target-ops", 0, 5000,
             "When the AI reworks an existing level it must total at least "
             "this many edits (objects moved + deleted + restyled + added) - "
@@ -1867,7 +1687,7 @@ void tabSettings() {
             "tweaks (under 30 edits) stage immediately. 0 = off.");
     }
 
-    if (ImGui::CollapsingHeader("AI Behavior")) {
+    if (category == 1 && ImGui::CollapsingHeader("AI Behavior")) {
         qualityProfileWidget();
         ImGui::Separator();
         settingToggle("AI tools (search, level fetch, analysis)", "enable-ai-tools",
@@ -1908,7 +1728,7 @@ void tabSettings() {
             "proposes fixes when the editor goes idle.");
     }
 
-    if (ImGui::CollapsingHeader("Workflow")) {
+    if (category == 3 && ImGui::CollapsingHeader("Workflow")) {
         settingToggle("check for updates", "check-updates",
             "Once a day, check GitHub for a newer EditorAI release and offer "
             "a one-click install. Nothing installs without confirmation.");
@@ -1928,7 +1748,7 @@ void tabSettings() {
             "Seconds between allowed generations.");
     }
 
-    if (ImGui::CollapsingHeader("Privacy")) {
+    if (category == 3 && ImGui::CollapsingHeader("Privacy")) {
         settingToggle("auto-share generations (opt-in telemetry)", "allow-telemetry",
             "While ON, EVERY generation uploads automatically to the "
             "community training collector: prompt + settings + objects + "
@@ -1936,7 +1756,24 @@ void tabSettings() {
             "Highly-rated levels train the free community models.");
     }
 
-    if (ImGui::CollapsingHeader("Theme")) {
+    if (category == 2) {
+        settingInt("Menu scale (%)", "menu-scale", 75, 150, "Text and controls resize together; the default adapts to the game window.");
+        if (ImGui::Button("Reset menu size")) {
+            g_resetPanelSize = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Use native touch menu")) {
+            editoraiSetBool("native-interface", true); g_st.panelOpen=false; editoraiOpenNativeStudio();
+        }
+    }
+    if (category == 3 && ImGui::CollapsingHeader("Editor tools")) {
+        const char* names[]{"Palette designer","Prompt library","Generation history","Request inspector","Classic settings"};
+        for(int i=0;i<5;++i) {
+            if(ImGui::Button(names[i]) && editoraiOpenUtility(i)) g_st.panelOpen=false;
+        }
+        ImGui::TextWrapped("Palette and prompt choices apply to your next creation brief.");
+    }
+    if (category == 2 && ImGui::CollapsingHeader("Theme")) {
         ImGui::TextColored(COL_DIM, "Changes apply live.");
         for (auto& s : THEME_SLOTS) {
             float col[3] = {s.col->x, s.col->y, s.col->z};
@@ -1964,7 +1801,9 @@ void tabSettings() {
             "10 = instant.");
     }
 
-    if (ImGui::CollapsingHeader("Misc")) {
+    if (category == 2 && ImGui::CollapsingHeader("Misc")) {
+        settingToggle("online AI provenance badges", "show-ai-provenance",
+            "Checks online level data for EditorAI's hidden marker. Hiding badges never clears a level's marker.");
 #ifdef GEODE_IS_DESKTOP
         ImGui::TextColored(COL_DIM, "Controls");
         {
@@ -2022,13 +1861,25 @@ void tabSettings() {
 // ── Main draw ─────────────────────────────────────────────────────────────────
 void drawOverlay() {
     float dt = ImGui::GetIO().DeltaTime;
+    auto metrics = editorai::layout::desktop(ImGui::GetMainViewport()->WorkSize.x,
+        ImGui::GetMainViewport()->WorkSize.y, int(editoraiGetInt("menu-scale")));
+    g_uiScale = metrics.scale;
+    auto& frameStyle = ImGui::GetStyle();
+    frameStyle = g_baseStyle;
+    frameStyle.ScaleAllSizes(g_uiScale);
+    frameStyle.FontScaleMain = g_uiScale;
     if (!g_themeLoaded) loadTheme();
     if (!g_st.persistedLoaded) loadPersistedInputs();
     applyThemeFrame();
+    if (editoraiUseNativeStudio()) { g_st.panelOpen = false; }
+    static bool previousOpen=false;
+    if(g_st.panelOpen && !previousOpen) loadPersistedInputs();
+    previousOpen=g_st.panelOpen;
 
     // Background ticks that must run even with the panel closed.
     editoraiOAuthTick(dt);
-    editoraiProbeLocalBackends();   // once — tags local servers in the picker
+    editoraiGameReplayTick();
+    if (editoraiGetStr("ai-provider") != "manual") editoraiProbeLocalBackends();
     g_persistTimer += dt;
     if (g_persistTimer > 5.f) {
         g_persistTimer = 0.f;
@@ -2088,6 +1939,7 @@ void drawOverlay() {
     // pause menu is exactly when you'd read/queue a generation). panelOpen
     // survives; the panel returns when the level pauses or ends.
     if (auto* pl = PlayLayer::get(); pl && !pl->m_isPaused) return;
+    if (auto* editor = LevelEditorLayer::get(); editor && editor->m_playbackMode == PlaybackMode::Playing) return;
 
     // Open/close animation: alpha fade driven by the ui-anim-speed setting
     // (1 = 2 s fade, 10 = instant). The setting is re-read at most once a
@@ -2102,12 +1954,7 @@ void drawOverlay() {
         }
         float dur = s_spd >= 10 ? 0.f : 2.f * (float)(10 - s_spd) / 9.f;
         float target = g_st.panelOpen ? 1.f : 0.f;
-        if (dur <= 0.f) g_animT = target;
-        else {
-            float step = dt / dur;
-            g_animT += g_animT < target ? step : -step;
-            g_animT = std::clamp(g_animT, 0.f, 1.f);
-        }
+        g_animT=editorai::layout::advanceAnimation(g_animT,target,dt,dur);
     }
     if (g_animT <= 0.05f && !g_st.panelOpen) {
         // Fully hidden — drop any mid-edit flags so Settings fields re-sync
@@ -2130,7 +1977,11 @@ void drawOverlay() {
         ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
         ImGui::SetNextWindowSize(viewport->WorkSize, ImGuiCond_Always);
     } else {
-        ImGui::SetNextWindowSize(ImVec2(760, 460), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(metrics.width, metrics.height), g_resetPanelSize ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
+        g_resetPanelSize = false;
+        ImGui::SetNextWindowSizeConstraints(
+            ImVec2(std::min(600.f * g_uiScale, viewport->WorkSize.x - 16.f), std::min(360.f * g_uiScale, viewport->WorkSize.y - 16.f)),
+            ImVec2(std::max(1.f,viewport->WorkSize.x - 16.f), std::max(1.f,viewport->WorkSize.y - 16.f)));
     }
     // Center the window every time it (re)appears. The window is only
     // submitted while open, so Appearing fires on each open — this makes a
@@ -2144,7 +1995,7 @@ void drawOverlay() {
     // clicks meant for the game.
     ImGuiWindowFlags animFlags = !g_st.panelOpen ? ImGuiWindowFlags_NoMouseInputs : 0;
     if (mobile) animFlags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
-    if (!ImGui::Begin("EditorAI", &open, animFlags)) {
+    if (!ImGui::Begin("EditorAI Studio", &open, animFlags)) {
         ImGui::End();
         ImGui::PopStyleVar();
         return;
@@ -2154,73 +2005,35 @@ void drawOverlay() {
         g_keyCapture   = false;          // never leave a capture armed
     }
 
-    // ── Header bar: status beacon + state text + right-aligned hide hint ──
-    {
-        int running = 0;
-        for (auto& s : genSessions())
-            if (s && s->state == GenSession::State::Running) ++running;
-
-        // Status beacon: steady dim dot when idle, pulsing warm dot while
-        // generating — readable at a glance without parsing any text.
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        float  h = ImGui::GetTextLineHeight();
-        float  r = h * 0.32f;
-        ImU32  dotCol;
-        if (running > 0) {
-            float pulse = 0.55f + 0.45f * std::sin((float)ImGui::GetTime() * 4.f);
-            dotCol = ImGui::GetColorU32(ImVec4(COL_WARN.x, COL_WARN.y,
-                                               COL_WARN.z, pulse));
-        } else {
-            dotCol = ImGui::GetColorU32(ImVec4(COL_DIM.x, COL_DIM.y,
-                                               COL_DIM.z, 0.9f));
-        }
-        ImGui::GetWindowDrawList()->AddCircleFilled(
-            ImVec2(p.x + r + 1.f, p.y + h * 0.55f), r, dotCol);
-        ImGui::Dummy(ImVec2(r * 2.f + 7.f, h));
-        ImGui::SameLine(0.f, 4.f);
-
-        if (running > 0)
-            ImGui::TextColored(COL_WARN, "%d generation%s running",
-                               running, running == 1 ? "" : "s");
-        else
-            ImGui::TextColored(COL_DIM, "idle");
-
-        // Right-aligned dismiss hint, out of the reading path.
-        std::string hint = uiMobile()
-            ? std::string("bubble / X hides")
-            : fmt::format("{} hides", keySeqDisplayName(overlayToggleSeq()));
-        float hw = ImGui::CalcTextSize(hint.c_str()).x;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 20.f,
-                                 ImGui::GetContentRegionMax().x - hw));
-        ImGui::TextColored(ImVec4(COL_DIM.x, COL_DIM.y, COL_DIM.z, 0.65f),
-                           "%s", hint.c_str());
+    if(ImGui::SmallButton(g_workspacePage?"< Chat":"Chats")) {
+        if(g_workspacePage) g_workspacePage=0;else g_historyOpen=!g_historyOpen;
     }
-
-    if (ImGui::BeginTabBar("##tabs")) {
-        if (ImGui::BeginTabItem("Chat")) {
+    ImGui::SameLine();ImGui::TextColored(COL_DIM,"EditorAI");
+    ImGui::SameLine();ImGui::TextDisabled("/ %s",editoraiGetStr("ai-provider").c_str());
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX()+12.f,ImGui::GetContentRegionMax().x-85.f*g_uiScale));
+    if(ImGui::SmallButton("Settings")) g_workspacePage=g_workspacePage?0:1;
+    ImGui::Spacing();ImGui::Separator();ImGui::Spacing();
+    if (ImGui::BeginChild("##workspace",ImVec2(0,0),ImGuiChildFlags_None)) {
+        if (g_workspacePage==0) {
             tabChat(dt);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Settings")) {
-            tabSettings();
-            ImGui::EndTabItem();
-        } else {
-            // A field left mid-edit when the tab was switched away would keep
-            // its editing flag set and block live re-sync forever. Clear the
-            // flags ONLY for fields that did not render this frame — the
-            // Chat tab's composer uses settingText too (custom difficulty/
-            // style), and clearing those mid-typing clobbers keystrokes.
-            int nowFrame = ImGui::GetFrameCount();
-            for (auto& [id, tb] : textBufs())
-                if (tb.lastFrame < nowFrame) tb.editing = false;
-        }
-        ImGui::EndTabBar();
+            int nowFrame=ImGui::GetFrameCount();
+            for (auto& [id,tb]:textBufs()) if(tb.lastFrame<nowFrame) tb.editing=false;
+        } else tabSettings();
     }
+    ImGui::EndChild();
     ImGui::End();
     ImGui::PopStyleVar();
 }
 
 } // namespace
+
+// Visible entry button on desktop as well as the configurable keyboard shortcut.
+bool editoraiOpenOverlayStudio() {
+    if(!ImGuiCocos::get().isInitialized())return false;
+    if(auto* editor=LevelEditorLayer::get();editor&&editor->m_playbackMode==PlaybackMode::Playing)return false;
+    g_st.panelOpen=true;g_keyCapture=false;
+    return true;
+}
 
 #ifdef GEODE_IS_DESKTOP
 // Keys currently held (cocos keycode set). Maintained unconditionally —
@@ -2353,7 +2166,8 @@ static bool editoraiOverlayHandleKey(int key, bool down, bool repeat) {
                 static double s_lastFire = -10.0;
                 if (now - s_lastFire > 0.25) {
                     s_lastFire = now;
-                    g_st.panelOpen = !g_st.panelOpen;
+                    if (editoraiUseNativeStudio()) editoraiOpenNativeStudio();
+                    else g_st.panelOpen = !g_st.panelOpen;
                     if (!g_st.panelOpen) g_keyCapture = false;
                 }
                 recent.clear();             // don't double-fire on the next key
@@ -2391,6 +2205,10 @@ class $modify(EAIOverlayKeys, CCKeyboardDispatcher) {
 
 static void editoraiOverlaySetup() {
     ImGuiCocos::get().setup([] {
+        auto& io = ImGui::GetIO();
+        auto fontPath = (Mod::get()->getResourcesDir() / "EditorAI-Sans.ttf").string();
+        if (auto* font = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 17.f))
+            io.FontDefault = font;
         auto& style = ImGui::GetStyle();
         // Card-like chrome: generous rounding, soft padding, no hard borders.
         style.FrameRounding     = 6.f;
@@ -2402,12 +2220,12 @@ static void editoraiOverlaySetup() {
         style.ScrollbarRounding = 10.f;
         style.ScrollbarSize     = 11.f;
         style.FramePadding      = ImVec2(10, 6);
-        style.ItemSpacing       = ImVec2(10, 8);
+        style.ItemSpacing       = ImVec2(12, 10);
         style.ItemInnerSpacing  = ImVec2(8, 6);
-        style.WindowPadding     = ImVec2(14, 12);
+        style.WindowPadding     = ImVec2(22, 18);
         style.CellPadding       = ImVec2(8, 5);
         style.GrabMinSize       = 12.f;
-        style.WindowTitleAlign  = ImVec2(0.5f, 0.5f);
+        style.WindowTitleAlign  = ImVec2(0.f, 0.5f);
         style.SeparatorTextBorderSize = 2.f;
         style.SeparatorTextPadding    = ImVec2(18, 2);
         style.WindowBorderSize  = 0.f;
@@ -2415,6 +2233,7 @@ static void editoraiOverlaySetup() {
         style.PopupBorderSize   = 0.f;
         style.FrameBorderSize   = 0.f;
         style.TabBarBorderSize  = 0.f;
+        g_baseStyle = style;
         // Colors come from applyThemeFrame() every frame (user-tunable).
     }).draw([] {
         drawOverlay();

@@ -8,7 +8,7 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(EditorAI VERSION 2.1.9)
+project(EditorAI VERSION 2.2.0)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
@@ -20,7 +20,7 @@ else()
 endif()
 
 if (ANDROID)
-    # NDK r28's libc++ (required: Geode 5.7+ needs clang >= 19) exposes a
+    # Geode 6 requires NDK r29+ (arc uses std::atomic_ref). Its libc++ exposes a
     # missing <type_traits> include in the bundled nontype_functional
     # dependency. Force-include it for every TU; harmless otherwise.
     add_compile_options(-include type_traits)
@@ -28,10 +28,9 @@ endif()
 
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
-# ImGui overlay — the mod's primary UI (E key on desktop, floating bubble
-# on mobile). Platforms without it fall back to the classic cocos popups
-# (src/overlay.cpp compiles to nothing; main.cpp re-adds the AI button).
-if (WIN32 OR APPLE OR ANDROID)
+# Desktop overlay. Touch platforms use the native Cocos studio and keyboard;
+# no ImGui backend or desktop keyboard hooks are linked on iOS/Android.
+if (WIN32 OR (APPLE AND NOT IOS AND NOT "${CMAKE_SYSTEM_NAME}" STREQUAL "iOS"))
     # IMGUI_VERSION is read by gd-imgui-cocos's own CMakeLists (its CPM
     # fetch of dear imgui) — not dead, despite no reference in this file.
     # Main-HEAD backend needs >= 1.89.5 (AddMouseSourceEvent).
@@ -39,31 +38,11 @@ if (WIN32 OR APPLE OR ANDROID)
     # Pinned to main HEAD: the 1.0.0 tag (Dec 2023) predates Geode 5.x APIs.
     CPMAddPackage("gh:matcool/gd-imgui-cocos#b93f08ccef778a53ebba09b20c347f6a63980119")
 
-    # Geode's iOS bindings currently emit an invalid CCKeyboardDispatcher
-    # constructor/destructor hook header. gd-imgui-cocos already disables its
-    # keyboard hook on iOS, but its source still includes that header
-    # unconditionally. Patch only that include in the fetched, pinned source
-    # so iOS keeps touch/IME support without compiling a desktop-only binding.
-    if (IOS OR "${CMAKE_SYSTEM_NAME}" STREQUAL "iOS")
-        # Resolve the fetched source through the target instead of relying on
-        # CPM's package-variable spelling (the repository and CMake project
-        # use different names).
-        get_target_property(_editorai_imgui_sources imgui-cocos INTERFACE_SOURCES)
-        foreach (_editorai_imgui_source IN LISTS _editorai_imgui_sources)
-            if (_editorai_imgui_source MATCHES "/src/hooks\\.cpp$")
-                set(_editorai_imgui_hooks "${_editorai_imgui_source}")
-            endif()
-        endforeach()
-        if (EXISTS "${_editorai_imgui_hooks}")
-            file(READ "${_editorai_imgui_hooks}" _editorai_imgui_hooks_text)
-            string(REPLACE
-                "#include <Geode/modify/CCKeyboardDispatcher.hpp>"
-                "#ifndef GEODE_IS_IOS\n#include <Geode/modify/CCKeyboardDispatcher.hpp>\n#endif"
-                _editorai_imgui_hooks_text
-                "${_editorai_imgui_hooks_text}")
-            file(WRITE "${_editorai_imgui_hooks}" "${_editorai_imgui_hooks_text}")
-        endif()
-    endif()
+    # EditorAI never opens the upstream demo window; keep its examples out
+    # of the shipped mod without changing the fetched dependency checkout.
+    get_target_property(_editorai_imgui_sources imgui-cocos INTERFACE_SOURCES)
+    list(FILTER _editorai_imgui_sources EXCLUDE REGEX "/imgui_demo\\.cpp$")
+    set_property(TARGET imgui-cocos PROPERTY INTERFACE_SOURCES "${_editorai_imgui_sources}")
 
     target_link_libraries(${PROJECT_NAME} imgui-cocos)
     target_compile_definitions(${PROJECT_NAME} PRIVATE EDITORAI_HAS_IMGUI=1)

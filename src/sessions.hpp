@@ -7,11 +7,12 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "transcript_retention.hpp"
 
 struct GenSession {
     enum class State { Running, AwaitingEditor, Staged, Done, Failed };
     struct Entry {
-        enum class Kind { User, Assistant, Thinking, ToolCall, ToolResult, Status, Error };
+        enum class Kind { User, Assistant, Thinking, ToolCall, ToolResult, Status, Error, Review };
         Kind kind;
         std::string text;
     };
@@ -31,7 +32,8 @@ struct GenSession {
     // survives restarts, so a session never just says "running" with no clue
     // whether it is researching, validating, repairing, or awaiting review.
     std::string                  flowPhase = "idle";
-    std::string                  targetLevelName; // persisted; re-resolves targetLevel
+    std::string                  targetLevelName; // refreshed when renamed
+    std::string                  targetLocalIdentity; // local save identity, independent of name
     std::string                  pendingEdit;     // edit follow-up waiting for its editor
     int                          pendingEditMode = 0;
     // The engine popup, type-erased to CCNode (complete type for Ref);
@@ -53,6 +55,7 @@ struct GenSession {
     bool        fbAccepted = false;
     int         fbRating   = 0;      // set by editoraiRateSession
     bool        fbShared   = false;  // telemetry Share already sent
+    bool        archived   = false; // hidden from recent chats, recovery data retained
     bool        restored   = false;  // loaded from disk — engine context gone
 
     // Compact one-line summary of the level's working state, refreshed after
@@ -60,6 +63,38 @@ struct GenSession {
     // how's the level going?" accurately — including across restarts (it is
     // persisted with the session and re-injected into the AI context).
     std::string workingState;
+    // Full authored draft, independent of bounded conversation/transcript.
+    matjson::Value draftObjects = matjson::Value::array();
+    matjson::Value draftMetadata = matjson::Value::object();
+    int64_t draftRevision = 0;
+    int conversationMode = 0; // build/edit, read-only plan, read-only chat
+    std::vector<std::pair<std::string, std::string>> designNotes;
+    std::string originalLevelString; // recovery snapshot before a fresh replacement
+    matjson::Value originalMetadata = matjson::Value::object();
+    std::string placedLevelString; // native staging/acceptance baseline, includes header and all properties
+    std::string traceLevelString; // readback captured before the current playtest
+    std::string reviewStatus = "No real-game verification yet";
+    struct PlaySample { float t, x, y; double velocity; bool grounded, upsideDown; int mode, player; float size; bool held; };
+    std::vector<PlaySample> playTrace;
+    std::vector<PlaySample> playPhysicsTrace; // pre-command native state, separate command clock
+    struct PlayInput { double time; int player,button; bool down; };
+    std::vector<PlayInput> playInputs; // delivered before native command processing
+    struct PlayMechanic { double time; std::string name; int player; float x,y; bool held; double gameTime=-1; };
+    std::vector<PlayMechanic> playMechanics;
+    bool traceMechanicsRecorded=false,traceMechanicsTruncated=false;
+    bool traceReplayCommands=false; // false means only sampled human inputs are available
+    bool traceActive = false, traceDied = false, traceTruncated = false;
+    bool traceReset = false; // native clock restarted; partial attempt only
+    bool traceDamageIgnored = false; // invulnerable attempts cannot qualify gameplay
+    float traceTime = 0.f;
+    int64_t traceRevision = -1;
+    matjson::Value gameplayPlan = matjson::Value::object(); // durable phrase/style intent, independent of geometry revision
+    matjson::Value specialistWork = matjson::Value::array(); // bounded task outcomes; restored running work becomes interrupted
+    matjson::Value gameplayTrials = matjson::Value::array(); // bounded named native counterfactuals; revision-bound
+    matjson::Value nativePathReviews = matjson::Value::array(); // advisory measured centerlines; kept out of automatic prompts
+    bool traceDiagnostic = false; // a wrong-choice/control test cannot qualify intended gameplay
+    std::string lastReplayPlan; // proposed full timed-input JSON, not observed commands
+    int64_t lastReplayPlanRevision = -1;
 
     // One-line "what is happening right now" status. Written every tick, so
     // it must NOT go through push() — a per-second transcript entry would
@@ -67,15 +102,28 @@ struct GenSession {
     // Deliberately not persisted.
     std::string liveStatus;
 
+    static bool isDialogue(Entry::Kind k) {
+        return k==Entry::Kind::User || k==Entry::Kind::Assistant || k==Entry::Kind::Review || k==Entry::Kind::Error;
+    }
+    // Recover readable turns from durable chat in older sessions whose display
+    // log was already displaced by tool activity before retention was fixed.
+    std::vector<Entry> recoveredDialogue() const {
+        if(std::any_of(transcript.begin(),transcript.end(),[](Entry const& e){return isDialogue(e.kind);})) return {};
+        std::vector<Entry> out;
+        for(auto const& message:chat) if(!message.text.empty())
+            out.push_back({message.role==0?Entry::Kind::User:Entry::Kind::Assistant,message.text});
+        if(out.empty() && !fbPrompt.empty()) out.push_back({Entry::Kind::User,fbPrompt});
+        if(!workingState.empty()) out.push_back({Entry::Kind::Assistant,workingState});
+        return out;
+    }
+
+    uint64_t transcriptVersion=0; // keeps UI updates flowing after the 400-entry cap
     void push(Entry::Kind k, std::string text) {
-        // Rolling window: long conversations keep flowing — the OLDEST
-        // entries fall off (a hard "stop recording" cap would silently
-        // freeze the transcript mid-conversation).
-        if (transcript.size() >= 400)
-            transcript.erase(transcript.begin(),
-                             transcript.begin() + (transcript.size() - 399));
-        if (text.size() > 1200) { utf8Trim(text, 1200); text += " [...]"; }
+        editorai::history::reserveEntry(transcript,400,[](Entry const& e){return isDialogue(e.kind);});
+        size_t cap=(k==Entry::Kind::User || k==Entry::Kind::Assistant || k==Entry::Kind::Review)?16000:1200;
+        if (text.size() > cap) { utf8Trim(text, cap); text += " [...]"; }
         transcript.push_back({k, std::move(text)});
+        ++transcriptVersion;
         void editoraiMarkSessionsDirty();      // fwd-decl; defined in main.cpp
         editoraiMarkSessionsDirty();
     }
@@ -141,7 +189,7 @@ struct GenSession {
             case State::Running:        return "running";
             case State::AwaitingEditor: return "ready - open an editor";
             case State::Staged:         return "staged for review";
-            case State::Done:           return "done";
+            case State::Done:           return flowPhase=="cancelled"?"stopped":"done";
             case State::Failed:         return "failed";
         }
         return "?";
@@ -157,9 +205,13 @@ std::vector<std::shared_ptr<GenSession>>& genSessions();
 void editoraiSendFollowUp(const std::shared_ptr<GenSession>& session,
                           const std::string& text, int mode = 0);
 void editoraiCancelSession(const std::shared_ptr<GenSession>& session);
+bool editoraiCanResumeBuild(const std::shared_ptr<GenSession>& session);
+bool editoraiResumeBuild(const std::shared_ptr<GenSession>& session, std::string& error);
 // Opens a fresh generator session: only valid inside an editor; returns
 // false (overlay shows a hint) otherwise.
 bool editoraiOpenGenerator();
+// Shared utility popups; palette/presets update the next creation brief.
+bool editoraiOpenUtility(int index);
 
 // True while a GD text box has keyboard focus (tracked in main.cpp) — the
 // overlay hotkey must not fire mid-typing.
@@ -185,6 +237,9 @@ void editoraiRefreshOllamaModels();
 // the level name shown in the list — the local-levels array can reorder
 // between listing and use, so the name re-validates (and re-finds) the
 // target instead of trusting a stale index.
+// A fresh read-only conversation can research and plan without opening/altering a level.
+bool editoraiBuildFromPlan(const std::shared_ptr<GenSession>& session,std::string& err);
+bool editoraiStartReadOnly(const std::string& prompt,int mode,std::string& err);
 bool editoraiStartGeneration(int target, const std::string& prompt,
                              bool replaceContents, std::string& err,
                              const std::string& expectedName = "");
@@ -214,6 +269,8 @@ std::string editoraiGetStr(const char* id);
 void        editoraiSetStr(const char* id, const std::string& v);
 bool        editoraiGetBool(const char* id);
 void        editoraiSetBool(const char* id, bool v);
+void        editoraiApplyQualityProfile(const std::string& name);
+bool        editoraiQualityProfileMatches(const std::string& name);
 int64_t     editoraiGetInt(const char* id);
 void        editoraiSetInt(const char* id, int64_t v);
 
@@ -260,3 +317,11 @@ bool        editoraiOAuthStart(const std::string& provider);
 void        editoraiOAuthTick(float dt);
 std::string editoraiOAuthStatus();
 bool        editoraiOAuthActive();
+
+// Inspectable recovery artifacts, written off the game thread.
+bool editoraiExportViews(const std::shared_ptr<GenSession>& session, std::string& error);
+bool editoraiExportDraft(const std::shared_ptr<GenSession>& session, bool traceOnly, std::string& err, bool notify = true);
+bool editoraiPlayDraft(const std::shared_ptr<GenSession>& session, std::string& err, bool authoringTool=false);
+// Review decisions: 1 accept, 2 deny, 3 keep and edit manually.
+bool editoraiReviewDraft(const std::shared_ptr<GenSession>& session, int decision, std::string& err);
+bool editoraiRecoverOriginal(const std::shared_ptr<GenSession>& session, std::string& err);

@@ -74,7 +74,19 @@ training/*.gguf
 *.pt
 *.safetensors
 
-# Tests
-tests/
- 
+# Keep maintained regression sources; ignore local test outputs and caches.
+!/tests/
+tests/*
+!tests/test_*.py
+!tests/build_support.py
+!tests/*_harness.cpp
+
 AGENTS.md
+
+# Maintained documentation belongs in reviews, including workspaces that
+# previously excluded the whole docs directory locally.
+!/docs/
+!/docs/*.md
+
+# Local EditorAI website source, previews and generated downloads.
+/website/

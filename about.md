@@ -20,7 +20,7 @@ For hosted providers (Claude, OpenAI, Mistral, DeepSeek, Groq, Gemini, and more)
 1. Panel → <cy>Chat</c> → <cg>+ new chat</c>
 2. Pick a target: the current editor, a brand-new level, or any of your created levels
 3. Describe what you want, set difficulty/style/length (or type your own), press <cg>Generate</c>
-4. Watch it think and work live — you can close the panel, or even the editor, while it runs
+4. Review tool progress and completed replies in chat. Keep the target editor available for placement and playtests.
 5. The result appears on its own editor layer (the rest fades back): <cg>Accept</c>, <cy>Edit</c>, or <cr>Deny</c>
 6. Keep the conversation going for as long as you like — small edits, full reworks, plans, questions. Conversations survive restarts; just send another message
 7. Rate generations when asked — your ratings teach the AI your taste over time
